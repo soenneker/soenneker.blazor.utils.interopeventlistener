@@ -46,7 +46,7 @@
     <ItemGroup>
         <PackageReference Include="Soenneker.Blazor.Utils.BlazorInvoker" Version="11.0.1082" />
         <PackageReference Include="Soenneker.Blazor.Utils.BlazorOutputInvoker" Version="11.0.1041" />
-        <PackageReference Include="Soenneker.Blazor.Utils.EventListeningInterop" Version="11.0.1167" />
+        <PackageReference Include="Soenneker.Blazor.Utils.EventListeningInterop" Version="11.0.1168" />
         <PackageReference Include="Soenneker.Extensions.Object" Version="11.0.4513" />
     </ItemGroup>
 </Project>
