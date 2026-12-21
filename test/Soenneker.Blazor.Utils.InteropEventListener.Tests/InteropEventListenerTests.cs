@@ -19,6 +19,24 @@ public class InteropEventListenerTests : HostedUnitTest
     }
 
     [Test]
+    public async ValueTask Failed_pending_registration_does_not_remove_its_replacement(CancellationToken cancellationToken)
+    {
+        var failure = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var interop = new FailOnceInterop { PendingFailure = failure };
+        _util.Initialize(interop);
+
+        ValueTask pending = _util.Add<int>("events.add", "target", "change", _ => ValueTask.CompletedTask, cancellationToken);
+        _util.DisposeForElement("target");
+        await _util.Add<int>("events.add", "target", "change", _ => ValueTask.CompletedTask, cancellationToken);
+        failure.SetException(new InvalidOperationException("Registration failed."));
+        Func<Task> finish = () => pending.AsTask();
+        await finish.Should().ThrowAsync<InvalidOperationException>();
+
+        await _util.Add<int>("events.add", "target", "change", _ => ValueTask.CompletedTask, cancellationToken);
+        interop.CallCount.Should().Be(2);
+    }
+
+    [Test]
     public async ValueTask Failed_registration_can_be_retried(CancellationToken cancellationToken)
     {
         var interop = new FailOnceInterop();

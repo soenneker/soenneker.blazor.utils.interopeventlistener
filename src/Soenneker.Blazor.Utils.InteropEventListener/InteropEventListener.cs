@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -71,7 +72,12 @@ internal sealed class InteropEventListener : IInteropEventListener
         IDisposable? value;
 
         lock (_sync)
+        {
+            if (_disposed)
+                return;
+
             _dotNetObjectDict.Remove(key, out value);
+        }
 
         value?.Dispose();
     }
@@ -79,7 +85,8 @@ internal sealed class InteropEventListener : IInteropEventListener
     public void DisposeForElement(string elementId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(elementId);
-        List<IDisposable>? references = null;
+        IDisposable? first = null;
+        List<IDisposable>? remaining = null;
 
         lock (_sync)
         {
@@ -91,36 +98,45 @@ internal sealed class InteropEventListener : IInteropEventListener
             {
                 if (StringComparer.Ordinal.Equals(key.ElementId, elementId))
                 {
-                    (references ??= []).Add(disposable);
+                    if (first is null)
+                        first = disposable;
+                    else
+                        (remaining ??= []).Add(disposable);
                     _dotNetObjectDict.Remove(key);
                 }
             }
 
         }
 
-        if (references is not null)
+        first?.Dispose();
+        if (remaining is not null)
         {
-            foreach (IDisposable reference in references)
+            foreach (IDisposable reference in remaining)
                 reference.Dispose();
         }
     }
 
     public ValueTask DisposeAsync()
     {
-        List<IDisposable> references;
-
         lock (_sync)
         {
             if (_disposed)
                 return ValueTask.CompletedTask;
 
             _disposed = true;
-            references = [.. _dotNetObjectDict.Values];
-            _dotNetObjectDict.Clear();
+            _interop = null;
         }
 
-        foreach (IDisposable reference in references)
-            reference.Dispose();
+        // All writers check _disposed under _sync. Dispose outside the lock without a snapshot.
+        try
+        {
+            foreach (var entry in _dotNetObjectDict)
+                entry.Value.Dispose();
+        }
+        finally
+        {
+            _dotNetObjectDict.Clear();
+        }
 
         return ValueTask.CompletedTask;
     }
@@ -138,7 +154,8 @@ internal sealed class InteropEventListener : IInteropEventListener
             ObjectDisposedException.ThrowIf(_disposed, this);
             interop = _interop ?? throw new InvalidOperationException("Initialize must be called before adding listeners.");
 
-            if (_dotNetObjectDict.ContainsKey(key))
+            ref IDisposable? slot = ref CollectionsMarshal.GetValueRefOrAddDefault(_dotNetObjectDict, key, out bool exists);
+            if (exists)
             {
                 if (_logger.IsEnabled(LogLevel.Warning))
                 {
@@ -149,8 +166,16 @@ internal sealed class InteropEventListener : IInteropEventListener
 
                 return;
             }
-            dotNetObject = createReference(callback);
-            _dotNetObjectDict.Add(key, dotNetObject);
+
+            try
+            {
+                slot = dotNetObject = createReference(callback);
+            }
+            catch
+            {
+                _dotNetObjectDict.Remove(key);
+                throw;
+            }
         }
 
         try
@@ -163,7 +188,7 @@ internal sealed class InteropEventListener : IInteropEventListener
 
             lock (_sync)
             {
-                removed = _dotNetObjectDict.TryGetValue(key, out IDisposable? current) && ReferenceEquals(current, dotNetObject);
+                removed = !_disposed && _dotNetObjectDict.TryGetValue(key, out IDisposable? current) && ReferenceEquals(current, dotNetObject);
 
                 if (removed)
                     _dotNetObjectDict.Remove(key);
